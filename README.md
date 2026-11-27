@@ -50,13 +50,32 @@ curl -fsS -X POST http://127.0.0.1:18369/auth/login \
 | 建立库存与查放料顺序 | `POST /rolls`、`GET /rolls/{code}` |
 | 请求损耗估算 | `POST /cut-estimates`（请求体含 `window_code`、`window_revision`、`roll_code`），用 `GET /jobs/{id}` 读取 `result.sheet_id` |
 | 查草案、签发、撤销及核销 | `GET /cut-sheets/{id}`、`POST /cut-sheets/{id}/issue`、`POST /cut-sheets/{id}/void`、`POST /cut-sheets/{id}/complete` |
+| 封存同批试裁样本 | `POST /scrap-models/trial-batches`（监督权限，样本必须同时含单片和拼缝） |
+| 训练候选模型 | `POST /scrap-models/candidates`（监督权限，用当前实测历史训练并持久化工件） |
+| 换版评审与续跑 | `POST /scrap-models/reviews`、`POST /scrap-models/reviews/{id}/rerun`、`GET /scrap-models/reviews/{id}` |
+| 发布在用版本 | `POST /scrap-models/activate`、`GET /scrap-models/versions` |
+
+## 裁耗模型换版评审
+
+模型版本以数据库工件持久化（带魔数前缀的 scikit-learn 序列化对象、特征取值边界、训练摘要和留出指标）。演示播种时由 216 条历史实裁训练出唯一的在用版 `MODEL-BASELINE`。
+
+换版必须先评审、后发布，规则如下：
+
+1. **同批试裁、两版均未见过**：监督用 `POST /scrap-models/trial-batches` 登记试裁样本。同批内不得重复，且任何样本不得与 `scrap_observations` 训练历史逐字段相同；批次必须同时包含单片（`panels=1`）和拼缝（`panels=2`）样本。
+2. **两版都能估**：评审开启时，候选版和当前在用版都要对封存样本做逐样本预测；任一版本的特征边界覆盖不了样本，评审直接失败。
+3. **三类门槛同时满足才通过**：单片组和拼缝组各自的预留不足率（预测损耗低于实测损耗的比例）候选版均不得高于在用版；两组各自的平均多留膜（预测高于实测部分的均值）候选版均不得高于在用版。
+4. **封存与中断续跑**：评审开启即把样本快照复制进 `model_review_samples` 并计算封存摘要，原批次置为已封存、不能再用于其他评审。服务在评估中途中断后，`rerun` 只依据封存快照重算；事后改动试裁批次不影响已封存的评审。
+5. **并发换版与退回重评**：发布以行锁串行化。两位监督同时提交两个候选时，只有一个能成为在用版；另一个候选对照的在用版已被换下，其评审置为 `returned`，必须用新批次对照新在用版重新评审后才能再次申请发布。
+6. **受理时认定版本**：`POST /cut-estimates` 在受理事务里读取在用版并把版本号写入作业负载。作业排队期间发生换版，worker 仍按受理时认定的版本加载工件预测。`GET /jobs/{id}` 的结果和 `GET /cut-sheets/{id}` 的 `model_version_code`、`metrics.model_version_code` 都能查到实际使用的版本。
+
+评审状态为 `running`、`passed`、`failed`、`returned`；只有最新评审 `passed` 且对照版本仍是当前在用版的候选才能发布。发布时旧在用版转为 `retired`，其他挂在旧对照版上的通过评审一并退回。
 
 Compose 支持 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT`、`DB_PASSWORD`、`JWT_SECRET`、`SEED_DEMO` 和三个 `DEMO_*_PASSWORD`。本地调试可安装 `backend/requirements.txt`，设置可访问的 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`，从 `backend/` 启动 `uvicorn main:app` 和 `python -m core.queue_worker`。正常停服执行 `docker compose down` 保留数据库卷。
 
 ## 拟合和库存口径
 
 - 卷宽扣除两边的伤边；窗格净尺寸加两侧余边。竖纹沿卷长，方向无限制时可以转裁。单片不适配时，在允许拼缝的约束下补 20 毫米搭接并分为两片，每片至少 150 毫米。裁切单保存每片跨幅宽、进给长、拼缝及顶部两个斜角。
-- scikit-learn 梯度提升树用 P80 pinball loss 拟合额外耗材长度。输入为进给长、有效幅宽、最宽片宽、斜角合计、厚度与裁片数量。按固定种子留出约 20%，报告损失和覆盖率。估计值截断为非负，每 5 毫米向上取整。
+- scikit-learn 梯度提升树用 P80 pinball loss 拟合额外耗材长度。输入为进给长、有效幅宽、最宽片宽、斜角合计、厚度与裁片数量。按固定种子留出约 20%，报告损失和覆盖率。估计值截断为非负，每 5 毫米向上取整。每次训练把模型工件、特征边界和训练摘要固化为一个模型版本；估算只加载受理时认定的版本，不再随历史增长即时重训。
 - 签发时将几何进给与预测损耗相加，存为已经占用的长度。核销要求当前窗格版次、卷内签发先后次序、实际进给不小于几何下限且不超过该单预留。核销或作废释放垫留；已裁卷段写入不可改的收料凭据。实测每次追加到历史记录。
 - 初始历史是 216 条可重复生成的模拟实裁数据。现场部署需要用相同口径校准裁膜余量。布局覆盖顶部斜切和一条拼缝的窗格。
 

@@ -27,14 +27,15 @@ def sheet_panels(conn, sheet_id):
     ).fetchall()
 
 
-def insert_draft(conn, window, roll, fit, loss_mm, metrics):
+def insert_draft(conn, window, roll, fit, loss_mm, metrics, model_version_code):
     sheet_id = uuid4()
     conn.execute(
         """INSERT INTO cut_sheets (id, window_code, window_revision, roll_code, orientation,
-              usable_width_mm, feed_mm, predicted_loss_mm, allowance_mm, geometry, metrics)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+              usable_width_mm, feed_mm, predicted_loss_mm, allowance_mm, geometry, metrics,
+              model_version_code)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (sheet_id, window["code"], window["revision"], roll["code"], fit["orientation"], fit["usable_width_mm"],
-         fit["feed_mm"], loss_mm, fit["feed_mm"] + loss_mm, Jsonb(fit), Jsonb(metrics)),
+         fit["feed_mm"], loss_mm, fit["feed_mm"] + loss_mm, Jsonb(fit), Jsonb(metrics), model_version_code),
     )
     with conn.cursor() as cursor:
         cursor.executemany(

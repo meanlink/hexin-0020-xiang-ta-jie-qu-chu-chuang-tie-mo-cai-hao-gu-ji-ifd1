@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from core.access import allow
 from core.db import transaction
 from core.jobs import enqueue
+from domain import model_store
 from domain.allocation import issue_sheet, void_sheet
 from domain.fit_geometry import solve_fit
 from domain.inventory import get_roll
@@ -23,7 +24,10 @@ def estimate(body: NewEstimate):
         window = get_window(conn, body.window_code)
         check_revision(window, body.window_revision)
         solve_fit(window, get_roll(conn, body.roll_code))
-        return enqueue(conn, ESTIMATE_CUT, body.model_dump(mode="json"))
+        version = model_store.active_version(conn)
+        payload = {**body.model_dump(mode="json"), "model_version_code": version["code"]}
+        job = enqueue(conn, ESTIMATE_CUT, payload)
+        return {**job, "model_version_code": version["code"]}
 
 
 @router.get("/cut-sheets/{sheet_id}", dependencies=[Depends(allow("admin", "operator", "viewer"))])
